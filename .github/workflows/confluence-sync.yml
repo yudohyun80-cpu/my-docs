@@ -112,7 +112,7 @@
 
             def build_folder_tree_html(children: List[Dict]) -> str:
                 if not children:
-                    return "<p>하위 폴더 없음</p>"
+                    return "<p>No subfolders</p>"
                 html_str = "<ul>"
                 for child in children:
                     html_str += f"<li>{html.escape(child['name'])}</li>"
@@ -129,10 +129,10 @@
                 children = get_subfolders(folder_path, 0)
                 tree_html = build_folder_tree_html(children)
                 body_content = f"""
-                <h2>{html.escape(folder_name)} - 폴더 구조</h2>
+                <h2>{html.escape(folder_name)} - Folder Structure</h2>
                 {readme_html}
                 <hr/>
-                <h3>하위 폴더</h3>
+                <h3>Subfolders</h3>
                 {tree_html}
                 """
                 search_url = f"{CONFLUENCE_URL}/rest/api/content"
@@ -184,13 +184,13 @@
                     return page_id
 
             def main():
-                print("E:\\ 폴더 분석 중...")
+                print("Scanning E:\ folders...")
                 folders = scan_folders(ROOT_PATH, MAX_DEPTH)
-                print(f"발견된 폴더: {len(folders)}개")
-                print("Confluence 페이지 생성/업데이트 중...")
+                print(f"Found {len(folders)} folders")
+                print("Creating/updating Confluence pages...")
                 for folder in folders:
                     create_or_update_page(PARENT_PAGE_ID, folder['name'], folder['path'])
-                print(f"완료! {len(folders)}개 폴더 동기화됨")
+                print(f"Done! {len(folders)} folders synced")
 
             if __name__ == "__main__":
                 main()
