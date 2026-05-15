@@ -1,0 +1,209 @@
+  name: Confluence E:\ Sync
+
+  on:
+    push:
+      branches: [main, master]
+
+  jobs:
+    sync:
+      runs-on: windows-latest
+
+      steps:
+        - name: Checkout repository
+          uses: actions/checkout@v3
+
+        - name: Set up Python
+          uses: actions/setup-python@v4
+          with:
+            python-version: '3.12'
+
+        - name: Install dependencies
+          run: |
+            python -m pip install --upgrade pip
+            pip install requests
+
+        - name: Create sync script
+          run: |
+            $content = @"
+            import os
+            import html
+            import requests
+            from typing import List, Dict
+
+            CONFLUENCE_URL = "https://conf.kohyoung.com"
+            PARENT_PAGE_ID = "267362209"
+            API_TOKEN = "$env:CONFLUENCE_API_TOKEN"
+            ROOT_PATH = "E:\\"
+            MAX_DEPTH = 2
+
+            EXCLUDE_PATTERNS = {
+                '$$', '.git', '.claude', '.pnpm-store', '__pycache__',
+                'node_modules', 'venv', '.venv', '.env', 'dist', 'build',
+                'System Volume Information', '$$RECYCLE.BIN', 'Recovery',
+                '.playwright-mcp', '.superpowers', '.Codex', '.changeset',
+                '.github', '.gitignore', 'Lib', 'Scripts', 'Include', 'share',
+                'hooks', 'info', 'logs', 'objects', 'refs'
+            }
+
+            def should_exclude(folder_name: str) -> bool:
+                if folder_name.startswith('$$') or folder_name.startswith('.'):
+                    return True
+                return folder_name in EXCLUDE_PATTERNS
+
+            def scan_folders(root_path: str, max_depth: int) -> List[Dict]:
+                items = []
+                try:
+                    for item in sorted(os.listdir(root_path)):
+                        if should_exclude(item):
+                            continue
+                        item_path = os.path.join(root_path, item)
+                        if os.path.isdir(item_path):
+                            items.append({
+                                'name': item,
+                                'path': item_path,
+                                'children': get_subfolders(item_path, 1)
+                            })
+                except PermissionError:
+                    pass
+                return items
+
+            def get_subfolders(path: str, current_depth: int) -> List[Dict]:
+                items = []
+                if current_depth >= 2:
+                    return items
+                try:
+                    for item in sorted(os.listdir(path)):
+                        if should_exclude(item):
+                            continue
+                        item_path = os.path.join(path, item)
+                        if os.path.isdir(item_path):
+                            items.append({'name': item, 'path': item_path})
+                except PermissionError:
+                    pass
+                return items
+
+            def read_readme(folder_path: str) -> str:
+                readme_path = os.path.join(folder_path, 'README.md')
+                if os.path.exists(readme_path):
+                    try:
+                        with open(readme_path, 'r', encoding='utf-8') as f:
+                            return f.read()
+                    except:
+                        return ""
+                return ""
+
+            def markdown_to_confluence(md_text: str) -> str:
+                if not md_text:
+                    return ""
+                lines = md_text.split('\n')
+                result = []
+                for line in lines:
+                    if line.startswith('# '):
+                        result.append(f'<h1>{html.escape(line[2:])}</h1>')
+                    elif line.startswith('## '):
+                        result.append(f'<h2>{html.escape(line[3:])}</h2>')
+                    elif line.startswith('### '):
+                        result.append(f'<h3>{html.escape(line[4:])}</h3>')
+                    elif line.startswith('- '):
+                        result.append(f'<li>{html.escape(line[2:])}</li>')
+                    elif line.strip():
+                        result.append(f'<p>{html.escape(line)}</p>')
+                return '\n'.join(result)
+
+            def build_folder_tree_html(children: List[Dict]) -> str:
+                if not children:
+                    return "<p>하위 폴더 없음</p>"
+                html_str = "<ul>"
+                for child in children:
+                    html_str += f"<li>{html.escape(child['name'])}</li>"
+                html_str += "</ul>"
+                return html_str
+
+            def create_or_update_page(parent_page_id: str, folder_name: str, folder_path: str) -> str:
+                headers = {
+                    "Authorization": f"Bearer {API_TOKEN}",
+                    "Content-Type": "application/json"
+                }
+                readme = read_readme(folder_path)
+                readme_html = markdown_to_confluence(readme)
+                children = get_subfolders(folder_path, 0)
+                tree_html = build_folder_tree_html(children)
+                body_content = f"""
+                <h2>{html.escape(folder_name)} - 폴더 구조</h2>
+                {readme_html}
+                <hr/>
+                <h3>하위 폴더</h3>
+                {tree_html}
+                """
+                search_url = f"{CONFLUENCE_URL}/rest/api/content"
+                search_params = {
+                    "title": folder_name,
+                    "parentId": parent_page_id,
+                    "expand": "version"
+                }
+                search_response = requests.get(search_url, headers=headers, params=search_params)
+                search_response.raise_for_status()
+                results = search_response.json().get('results', [])
+                if results:
+                    page_id = results[0]['id']
+                    version = results[0]['version']['number']
+                    update_url = f"{CONFLUENCE_URL}/rest/api/content/{page_id}"
+                    update_data = {
+                        "version": {"number": version + 1},
+                        "title": folder_name,
+                        "type": "page",
+                        "body": {
+                            "storage": {
+                                "value": body_content,
+                                "representation": "storage"
+                            }
+                        }
+                    }
+                    put_response = requests.put(update_url, json=update_data, headers=headers)
+                    put_response.raise_for_status()
+                    print(f"  [UPDATE] {folder_name}")
+                    return page_id
+                else:
+                    create_url = f"{CONFLUENCE_URL}/rest/api/content"
+                    create_data = {
+                        "type": "page",
+                        "title": folder_name,
+                        "space": {"key": "~dh.yu@kohyoung.com"},
+                        "ancestors": [{"id": parent_page_id}],
+                        "body": {
+                            "storage": {
+                                "value": body_content,
+                                "representation": "storage"
+                            }
+                        }
+                    }
+                    post_response = requests.post(create_url, json=create_data, headers=headers)
+                    post_response.raise_for_status()
+                    page_id = post_response.json()['id']
+                    print(f"  [CREATE] {folder_name}")
+                    return page_id
+
+            def main():
+                print("E:\\ 폴더 분석 중...")
+                folders = scan_folders(ROOT_PATH, MAX_DEPTH)
+                print(f"발견된 폴더: {len(folders)}개")
+                print("Confluence 페이지 생성/업데이트 중...")
+                for folder in folders:
+                    create_or_update_page(PARENT_PAGE_ID, folder['name'], folder['path'])
+                print(f"완료! {len(folders)}개 폴더 동기화됨")
+
+            if __name__ == "__main__":
+                main()
+            "@
+            Add-Content -Path "confluence_sync.py" -Value $content
+
+        - name: Run Confluence sync
+          env:
+            CONFLUENCE_API_TOKEN: ${{ secrets.CONFLUENCE_API_TOKEN }}
+          run: python confluence_sync.py
+
+        - name: Log sync completion
+          if: success()
+          run: |
+            echo "Confluence sync completed successfully"
+            echo "Time: $(Get-Date)"
